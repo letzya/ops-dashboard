@@ -13,6 +13,9 @@
   var DEFAULT_PRESET_DAYS = 30;
   var LATE_LIMIT = 20;
   var SVG_NS = 'http://www.w3.org/2000/svg';
+  var THEME_KEY = 'ops-theme';
+  var THEMES = ['light', 'dark'];
+  var DEFAULT_THEME = 'dark';
 
   // ---------- API client ----------
 
@@ -102,10 +105,60 @@
     return Math.round((parseIso(iso) - parseIso(today)) / 86400000);
   }
 
+  // ---------- Theme ----------
+  // The colours live in style.css as CSS variables keyed on <html data-theme="...">.
+  // JavaScript only picks the theme name; it never knows a colour (TODO-231).
+
+  /** window.localStorage, or null where reading it throws (blocked storage). */
+  function storageOf(win) {
+    try {
+      return (win && win.localStorage) || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** The stored theme if it is a known one, otherwise null. */
+  function readStoredTheme(storage) {
+    try {
+      var value = storage ? storage.getItem(THEME_KEY) : null;
+      return THEMES.indexOf(value) >= 0 ? value : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveTheme(storage, theme) {
+    try {
+      if (storage) {
+        storage.setItem(THEME_KEY, theme);
+      }
+    } catch (e) {
+      // Storage full or blocked: the theme still applies for this visit.
+    }
+  }
+
+  /** The stored choice, else dark. The OS colour-scheme setting is ignored (AC-4). */
+  function initialTheme(storage) {
+    return readStoredTheme(storage) || DEFAULT_THEME;
+  }
+
+  /** Set data-theme on <html> and label the toggle with the theme a click will give. */
+  function applyTheme(document, theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    var button = document.getElementById('theme-toggle');
+    if (button) {
+      var label = 'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme';
+      button.textContent = label;
+      button.title = label;
+    }
+  }
+
   // ---------- App ----------
 
   function initApp(document, fetchImpl) {
     var api = createApi(fetchImpl);
+    var storage = storageOf(document.defaultView);
 
     var els = {
       status: document.getElementById('status-line'),
@@ -345,6 +398,29 @@
       });
     });
 
+    // Wired before the API calls so the toggle works even when the API is down.
+    var theme = initialTheme(storage);
+    applyTheme(document, theme);
+    var themeToggle = document.getElementById('theme-toggle');
+    if (themeToggle) {
+      themeToggle.addEventListener('click', function () {
+        theme = theme === 'dark' ? 'light' : 'dark';
+        applyTheme(document, theme);
+        saveTheme(storage, theme);
+      });
+    }
+
+    // Another tab or window changed (or cleared) the stored theme: follow it, so the
+    // wall screen and a second monitor stay in step. key is null for clear().
+    if (document.defaultView) {
+      document.defaultView.addEventListener('storage', function (event) {
+        if (event.key === THEME_KEY || event.key === null) {
+          theme = initialTheme(storage);
+          applyTheme(document, theme);
+        }
+      });
+    }
+
     var ready = api.health().then(function (health) {
       state.today = health.today;
       var range = applyPreset(DEFAULT_PRESET_DAYS, state.today);
@@ -372,13 +448,20 @@
     formatMoney: formatMoney,
     barWidths: barWidths,
     applyPreset: applyPreset,
-    daysUntil: daysUntil
+    daysUntil: daysUntil,
+    readStoredTheme: readStoredTheme,
+    initialTheme: initialTheme,
+    applyTheme: applyTheme,
+    THEME_KEY: THEME_KEY,
+    DEFAULT_THEME: DEFAULT_THEME
   };
 
   if (typeof module !== 'undefined') {
     module.exports = exported;
   } else if (root.document) {
     root.OpsDashboard = exported;
+    // app.js loads in <head>: set the theme now, before the body paints.
+    applyTheme(root.document, initialTheme(storageOf(root)));
     root.document.addEventListener('DOMContentLoaded', function () {
       root.OpsDashboard.app = initApp(root.document, root.fetch.bind(root));
     });
